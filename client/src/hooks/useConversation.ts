@@ -94,6 +94,12 @@ export const useConversation = (chatId: string) => {
 		setPartnerTyping(false);
 	});
 
+	// the text of a message changed (I edited it, or the partner did)
+	useSocketEvent<Message>('messageEdited', (msg) => {
+		if (msg.chat !== chatId) return;
+		setMessages((prev) => mergeMessages(prev, [msg]));
+	});
+
 	useSocketEvent<{ chatId: string; messageIds: string[]; status: MessageStatus }>('messages_status', (e) => {
 		if (e.chatId !== chatId) return;
 		setMessages((prev) => mergeMessages(prev, prev.filter((m) => e.messageIds.includes(m._id)).map((m) => ({ ...m, status: e.status }))));
@@ -164,6 +170,19 @@ export const useConversation = (chatId: string) => {
 		[chatId, me, socket, emitText]
 	);
 
+	/** Changes the text of my own message. Resolves to an error text, or null when the server accepted it. */
+	const edit = useCallback(
+		(messageId: string, text: string) =>
+			new Promise<string | null>((resolve) => {
+				if (!socket) return resolve('You are offline');
+				socket.timeout(SEND_TIMEOUT_MS).emit('editMessage', { chatId, messageId, content: text }, (err: Error | null, res?: { ok: boolean; error?: string }) => {
+					if (err) return resolve('No answer from the server');
+					resolve(res?.ok ? null : res?.error ?? 'Could not edit the message');
+				});
+			}),
+		[socket, chatId]
+	);
+
 	const retry = useCallback(
 		(id: string) => {
 			const p = pending.current.get(id);
@@ -191,5 +210,5 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, edit, notifyTyping };
 };

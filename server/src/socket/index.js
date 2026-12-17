@@ -5,9 +5,8 @@ const env = require('../config/env');
 const { verifyToken } = require('../utils/token');
 const { findChatFor, otherParticipant } = require('../utils/chatAccess');
 const { setIO, userRoom, emitToUser, isOnline } = require('./realtime');
-const { createMessage, advanceStatus } = require('../services/messageService');
-
-const MAX_LENGTH = 4000;
+const { createMessage, advanceStatus, editMessage, MAX_LENGTH } = require('../services/messageService');
+const HttpError = require('../utils/httpError');
 
 const partnerIdsOf = async (userId) => {
 	const chats = await Chat.find({ participants: userId }, { participants: 1 }).lean();
@@ -20,8 +19,10 @@ const partnerIdsOf = async (userId) => {
  *   message_delivered { chatId, messageIds }  my app has these messages
  *   messages_read { chatId, messageIds }      I'm looking at these messages
  *   typing { chatId } / stopTyping { chatId }
+ *   editMessage { chatId, messageId, content }   change the text of my own message (within 15 minutes) 
  * Socket events (server -> client)
  *   messageSent, newMessageReceived           a message (to the sender's apps / the receiver's apps)
+ *   messageEdited <message DTO>               a message was edited (to both people)
  *   messages_status { chatId, messageIds, status }   ticks changed (to the sender's apps)
  *   typing / stopTyping { chatId, senderId }
  *   isOnline { userId, online }, onlineUsers [ids]
@@ -63,6 +64,20 @@ const setupSocket = (httpServer) => {
 			} catch (err) {
 				console.error('[socket] newMessage failed:', err.message);
 				reply({ ok: false, error: 'Could not send the message' });
+			}
+		});
+		
+		socket.on('editMessage', async (payload = {}, ack) => {
+			const reply = typeof ack === 'function' ? ack : () => {};
+			try {
+				const chat = await findChatFor(payload.chatId, me);
+				if (!chat) return reply({ ok: false, error: 'Chat not found' });
+				await editMessage({ chat, senderId: me, messageId: payload.messageId, content: payload.content });
+				reply({ ok: true });
+			} catch (err) {
+				if (err instanceof HttpError) return reply({ ok: false, error: err.message });
+				console.error('[socket] editMessage failed:', err.message);
+				reply({ ok: false, error: 'Could not edit the message' });
 			}
 		});
 
