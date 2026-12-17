@@ -9,6 +9,7 @@ const toMessageDto = (m) => {
 		attachments: o.attachments || [],
 		type: o.type || 'text',
 		status: o.status,
+		editedAt: o.editedAt || null,
 		createdAt: o.createdAt,
 	};
 };
