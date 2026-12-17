@@ -1,11 +1,14 @@
 const mongoose = require('mongoose');
 const Chat = require('../models/chat.model');
 const Message = require('../models/message.model');
+const HttpError = require('../utils/httpError');
 const { toMessageDto } = require('../utils/messageDto');
 const { emitToUser, isOnline } = require('../socket/realtime');
 const { otherParticipant } = require('../utils/chatAccess');
 
 const STATUS_RANK = { sent: 0, delivered: 1, read: 2 };
+const MAX_LENGTH = 4000;
+const EDIT_WINDOW_MS = 15 * 60 * 1000;
 
 /**
  * Saves a message and delivers it live.
@@ -56,5 +59,30 @@ const advanceStatus = async ({ chatId, receiverId, messageIds, status }) => {
 	}
 	return rows.map((r) => String(r._id));
 };
+/**
+ * Changes the text of my own message (within 15 minutes) and tells both people.
+ * The message is looked up inside this chat, so an id from another chat is simply "not found".
+ */
+const editMessage = async ({ chat, senderId, messageId, content }) => {
+	const text = String(content ?? '').trim();
+	if (!text) throw new HttpError(400, 'Message is empty');
+	if (text.length > MAX_LENGTH) throw new HttpError(400, `Message is too long (max ${MAX_LENGTH} characters)`);
+	if (!mongoose.isValidObjectId(messageId)) throw new HttpError(400, 'Invalid message id');
 
-module.exports = { createMessage, advanceStatus, isOnline };
+	const message = await Message.findOne({ _id: messageId, chat: chat._id });
+	if (!message) throw new HttpError(404, 'Message not found');
+	if (String(message.sender) !== String(senderId)) throw new HttpError(403, 'You can only edit your own messages');
+	if (Date.now() - message.createdAt.getTime() > EDIT_WINDOW_MS) throw new HttpError(403, 'You can only edit a message within 15 minutes');
+	// a voice note or photo without text has nothing to edit
+	if (!message.content) throw new HttpError(400, 'This message has no text to edit');
+
+	message.content = text;
+	message.editedAt = new Date();
+	await message.save();
+
+	const dto = toMessageDto(message);
+	emitToUser(senderId, 'messageEdited', dto); // all my open apps
+	emitToUser(otherParticipant(chat, senderId), 'messageEdited', dto);
+	return dto;
+};
+module.exports = { createMessage, advanceStatus, editMessage, isOnline, MAX_LENGTH };
