@@ -1,4 +1,4 @@
-import { Check, CheckCheck, Clock, LoaderCircle } from 'lucide-react';
+import { Check, CheckCheck, Clock, LoaderCircle, Pencil, X } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MdArrowBack, MdAttachFile, MdDelete, MdFileCopy, MdImage, MdMic, MdPause, MdSend, MdVideocam } from 'react-icons/md';
 import { useNavigate } from 'react-router-dom';
@@ -14,19 +14,20 @@ import { useAuth } from '~/context/AuthContext';
 import { useSocket } from '~/context/SocketContext';
 import { useConversation } from '~/hooks/useConversation';
 import { fileUrl } from '~/lib/api';
-import type { ChatSummary } from '~/types';
+import type { ChatSummary, Message } from '~/types';
 import { fileFormat } from '~/utils/files';
 import { formatClock } from '~/utils/format';
 
 const MAX_STAGED = 5;
 const personPic = '/assets/person.jpg';
+const EDIT_WINDOW_MS = 15 * 60 * 1000; // the same limit the server enforces
 
 /** One open chat: header, messages, typing bar, and the message box with attachments and voice notes */
 export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, edit, notifyTyping } = useConversation(chat._id);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
@@ -34,6 +35,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const fileRef = useRef<HTMLInputElement>(null);
 	const videoRef = useRef<HTMLInputElement>(null);
 	const [newMessage, setNewMessage] = useState('');
+	const [editingId, setEditingId] = useState<string | null>(null);
 	const partner = chat.partner;
 	const online = !!partner && (onlineUsers.has(partner._id) || !!partner.online);
 
@@ -206,7 +208,33 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 		if (others.length) sendFiles(others, 'Files');
 	};
 
+	// ---- Editing my own text messages (the server decides in the end: sender only, 15 minutes) ----
+	const canEdit = (msg: Message) => msg.sender === user?._id && !!msg.content && msg.status !== 'sending' && msg.status !== 'failed' && Date.now() - new Date(msg.createdAt).getTime() < EDIT_WINDOW_MS;
+
+	const startEdit = (msg: Message) => {
+		if (!canEdit(msg)) return;
+
+		setEditingId(msg._id);
+		setNewMessage(msg.content);
+		messageInputRef.current?.focus();
+	};
+	const cancelEdit = () => {
+		setEditingId(null);
+		setNewMessage('');
+	};
+
+	const submitEdit = async () => {
+		const text = newMessage.trim();
+		if (!editingId || !text) return;
+		// nothing changed: no request, and no "edited" label
+		if (text === messages.find((m) => m._id === editingId)?.content.trim()) return cancelEdit();
+		const problem = await edit(editingId, text);
+		if (problem) return toast.error(problem);
+		cancelEdit();
+	};
+
 	const handleEnterSend = () => {
+		if (editingId) return void submitEdit();
 		sendStagedFiles();
 		if (newMessage.trim()) {
 			send(newMessage);
@@ -309,6 +337,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 										{/* A very long word (or link) breaks inside the bubble instead of running out of it */}
 										{msg.content && <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />}
 										<p className={`mt-1 flex items-center justify-end gap-1 text-right text-[10px] ${isUserMessage ? 'text-black/60' : 'text-gray-400'}`}>
+											{msg.editedAt && <span>edited</span>}
 											<span>{formatClock(msg.createdAt)}</span>
 											{isUserMessage && (
 												<span>
@@ -324,6 +353,11 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 												</span>
 											)}
 										</p>
+										{canEdit(msg) && (
+											<button type='button' aria-label='Edit message' title='Edit message' onClick={() => startEdit(msg)} className='absolute -left-8 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full text-gray-400 hover:bg-gray-100 hover:text-purple-700'>
+												<Pencil className='h-3.5 w-3.5' />
+											</button>
+										)}
 									</div>
 								</div>
 							);
@@ -383,6 +417,14 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 								</button>
 							</div>
 						))}
+					</div>
+				)}
+				{editingId && (
+					<div className='mb-2 flex items-center justify-between rounded-lg bg-purple-50 px-3 py-2 text-xs text-purple-800'>
+						<span>Editing message</span>
+						<button type='button' aria-label='Cancel editing' onClick={cancelEdit} className='rounded-full p-1 hover:bg-purple-100'>
+							<X className='h-4 w-4' />
+						</button>
 					</div>
 				)}
 				<ChatComposer
